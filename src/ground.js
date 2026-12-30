@@ -128,7 +128,7 @@ function buildCurbGeometry(segments, innerY = 0.03, outerY = 0.072) {
  * Creates the closed circuit visuals and surrounding grass field directly from trackData
  * so the visible road and asphalt/grass physics agree 1:1 all around the loop.
  */
-export function createCircuitGround(track, outerSize = 380) {
+export function createCircuitGround(track, outerSize = 380, gates = []) {
   const root = new THREE.Group();
   root.name = 'circuit-ground';
 
@@ -295,6 +295,47 @@ export function createCircuitGround(track, outerSize = 380) {
     });
     cones.instanceMatrix.needsUpdate = true;
     root.add(cones);
+  }
+
+  // Paired flanking gate pylons built directly from raceManager gates (single draw call).
+  if (gates.length > 0) {
+    const pylonGeo = new THREE.BoxGeometry(0.34, 1.9, 0.34);
+    const pylonMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.55,
+      metalness: 0.1,
+    });
+    geometries.push(pylonGeo);
+    materials.push(pylonMat);
+
+    const pylons = new THREE.InstancedMesh(pylonGeo, pylonMat, gates.length * 2);
+    pylons.castShadow = true;
+    pylons.receiveShadow = true;
+
+    const startColor = new THREE.Color(0xe94560);
+    const checkpointColor = new THREE.Color(0x2ec4b6);
+    const pylonOffset = hw + 1.55;
+    let pIdx = 0;
+
+    for (const gate of gates) {
+      const color = gate.isStartFinish ? startColor : checkpointColor;
+      for (const side of [-1, 1]) {
+        dummy.position.set(
+          gate.x + gate.nx * side * pylonOffset,
+          0.95,
+          gate.z + gate.nz * side * pylonOffset,
+        );
+        dummy.rotation.set(0, gate.yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        pylons.setMatrixAt(pIdx, dummy.matrix);
+        pylons.setColorAt(pIdx, color);
+        pIdx++;
+      }
+    }
+    pylons.instanceMatrix.needsUpdate = true;
+    if (pylons.instanceColor) pylons.instanceColor.needsUpdate = true;
+    root.add(pylons);
   }
 
   function dispose() {

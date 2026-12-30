@@ -12,6 +12,25 @@
   </head>
   <body>
     <canvas id="game-canvas" aria-label="Apex GP 3D scene"></canvas>
+    <div id="hud" aria-live="polite">
+      <div class="hud-row">
+        <span class="hud-label">LAP</span>
+        <span class="hud-value" id="hud-lap">1 / 3</span>
+      </div>
+      <div class="hud-row">
+        <span class="hud-label">TIME</span>
+        <span class="hud-value" id="hud-time">00:00.000</span>
+      </div>
+      <div class="hud-row">
+        <span class="hud-label">BEST</span>
+        <span class="hud-value" id="hud-best">--:--.---</span>
+      </div>
+      <div class="hud-row hud-row-sub">
+        <span class="hud-label">CP</span>
+        <span class="hud-value" id="hud-cp">0 / 3</span>
+      </div>
+      <div id="hud-status" hidden>FINISH</div>
+    </div>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

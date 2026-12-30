@@ -3,6 +3,15 @@ import { createOpenWheelCar } from './car.js';
 import { createCircuitGround } from './ground.js';
 import { createCarState, stepCarPhysics } from './physics.js';
 import { createClosedCircuit } from './trackData.js';
+import {
+  createRaceGates,
+  createRaceState,
+  updateRaceState,
+  computeFrameDeltas,
+  formatLapTime,
+  TOTAL_LAPS,
+  MAX_PHYSICS_DT,
+} from './raceManager.js';
 import './style.css';
 
 const canvas = document.getElementById('game-canvas');
@@ -57,10 +66,51 @@ keyLight.shadow.bias = -0.0005;
 scene.add(keyLight);
 scene.add(keyLight.target);
 
-// Single-source-of-truth closed circuit shared between rendering and physics.
+// Single-source-of-truth closed circuit and ordered directional race gates.
 const track = createClosedCircuit();
-const ground = createCircuitGround(track, 380);
+const raceGates = createRaceGates(track);
+const raceState = createRaceState(TOTAL_LAPS, raceGates.length);
+const ground = createCircuitGround(track, 380, raceGates);
 scene.add(ground.group);
+
+// HUD element references and cached text values to avoid redundant DOM writes.
+const hudLapEl = document.getElementById('hud-lap');
+const hudTimeEl = document.getElementById('hud-time');
+const hudBestEl = document.getElementById('hud-best');
+const hudCpEl = document.getElementById('hud-cp');
+const hudStatusEl = document.getElementById('hud-status');
+const hudCache = { lap: '', time: '', best: '', cp: '', finished: false };
+
+function syncHud() {
+  const lapText = `${raceState.currentLap} / ${raceState.totalLaps}`;
+  if (lapText !== hudCache.lap) {
+    hudCache.lap = lapText;
+    hudLapEl.textContent = lapText;
+  }
+  const timeText = formatLapTime(raceState.currentLapTime);
+  if (timeText !== hudCache.time) {
+    hudCache.time = timeText;
+    hudTimeEl.textContent = timeText;
+  }
+  const bestText = formatLapTime(raceState.bestLapTime);
+  if (bestText !== hudCache.best) {
+    hudCache.best = bestText;
+    hudBestEl.textContent = bestText;
+  }
+  const cpText = raceState.finished
+    ? `${raceState.checkpointsPerLap} / ${raceState.checkpointsPerLap}`
+    : `${raceState.checkpointsPassed} / ${raceState.checkpointsPerLap}`;
+  if (cpText !== hudCache.cp) {
+    hudCache.cp = cpText;
+    hudCpEl.textContent = cpText;
+  }
+  if (raceState.finished !== hudCache.finished) {
+    hudCache.finished = raceState.finished;
+    hudStatusEl.hidden = !raceState.finished;
+  }
+}
+
+syncHud();
 
 const car = createOpenWheelCar();
 scene.add(car.group);
@@ -143,18 +193,34 @@ function computeCameraTargets(outPos, outLook) {
 computeCameraTargets(camera.position, cameraCurrentLook);
 camera.lookAt(cameraCurrentLook);
 
-function updateSimulation(dt) {
+function updateSimulation(physicsDt, timerDt = physicsDt) {
   inputState.forward = pressedKeys.has('KeyW') || pressedKeys.has('ArrowUp');
   inputState.backward = pressedKeys.has('KeyS') || pressedKeys.has('ArrowDown');
   inputState.left = pressedKeys.has('KeyA') || pressedKeys.has('ArrowLeft');
   inputState.right = pressedKeys.has('KeyD') || pressedKeys.has('ArrowRight');
 
-  stepCarPhysics(carState, inputState, dt, bounds);
+  const prevX = carState.x;
+  const prevZ = carState.z;
+  stepCarPhysics(carState, inputState, physicsDt, bounds);
+
+  const isActiveInput =
+    inputState.forward || inputState.backward || inputState.left || inputState.right;
+  updateRaceState(
+    raceState,
+    raceGates,
+    prevX,
+    prevZ,
+    carState.x,
+    carState.z,
+    timerDt,
+    isActiveInput,
+  );
+  syncHud();
 
   const surfaceY = carState.surface === 'asphalt' ? ground.roadHeight : 0;
   car.group.position.set(carState.x, surfaceY, carState.z);
   car.group.rotation.y = carState.yaw;
-  car.updateVisuals(carState.steerAngle, carState.forwardSpeed, dt);
+  car.updateVisuals(carState.steerAngle, carState.forwardSpeed, physicsDt);
 
   // Move shadow-casting directional light with the car so shadows stay sharp everywhere.
   keyLight.target.position.set(carState.x, surfaceY, carState.z);
@@ -166,8 +232,8 @@ function updateSimulation(dt) {
 
   // Frame-rate-independent chase camera smoothing.
   computeCameraTargets(cameraDesiredPos, cameraLookTarget);
-  const posBlend = 1 - Math.exp(-7.5 * dt);
-  const lookBlend = 1 - Math.exp(-10.5 * dt);
+  const posBlend = 1 - Math.exp(-7.5 * physicsDt);
+  const lookBlend = 1 - Math.exp(-10.5 * physicsDt);
   camera.position.lerp(cameraDesiredPos, posBlend);
   cameraCurrentLook.lerp(cameraLookTarget, lookBlend);
   camera.lookAt(cameraCurrentLook);
@@ -192,13 +258,31 @@ function handleContextRestored() {
 }
 
 let lastTime = performance.now();
+let tabWasHidden = document.hidden;
+
+// Hidden-tab policy: pause both simulation and lap timer while the tab is hidden,
+// and reset lastTime on return so background duration is not added to lap time.
+function handleVisibilityChange() {
+  if (document.hidden) {
+    clearInputs();
+    tabWasHidden = true;
+  } else {
+    lastTime = performance.now();
+    tabWasHidden = false;
+  }
+}
 
 function renderFrame(now) {
   const rawDt = (now - lastTime) * 0.001;
   lastTime = now;
-  const dt = Math.min(0.05, Math.max(0, rawDt));
 
-  updateSimulation(dt);
+  if (tabWasHidden || document.hidden) {
+    tabWasHidden = document.hidden;
+    return;
+  }
+
+  const { physicsDt, timerDt } = computeFrameDeltas(rawDt, false, MAX_PHYSICS_DT);
+  updateSimulation(physicsDt, timerDt);
   renderer.render(scene, camera);
 }
 
@@ -208,6 +292,7 @@ function cleanup() {
   window.removeEventListener('keydown', handleKeyDown);
   window.removeEventListener('keyup', handleKeyUp);
   window.removeEventListener('blur', clearInputs);
+  document.removeEventListener('visibilitychange', handleVisibilityChange);
   canvas.removeEventListener('webglcontextlost', handleContextLost);
   canvas.removeEventListener('webglcontextrestored', handleContextRestored);
   car.dispose();
@@ -219,6 +304,7 @@ window.addEventListener('resize', handleResize);
 window.addEventListener('keydown', handleKeyDown);
 window.addEventListener('keyup', handleKeyUp);
 window.addEventListener('blur', clearInputs);
+document.addEventListener('visibilitychange', handleVisibilityChange);
 canvas.addEventListener('webglcontextlost', handleContextLost);
 canvas.addEventListener('webglcontextrestored', handleContextRestored);
 window.addEventListener('beforeunload', cleanup, { once: true });
