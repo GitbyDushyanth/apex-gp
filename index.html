@@ -29,7 +29,25 @@
         <span class="hud-label">CP</span>
         <span class="hud-value" id="hud-cp">0 / 3</span>
       </div>
+      <div class="hud-row hud-row-hint">
+        <span class="hud-label">R</span>
+        <span class="hud-hint">RESTART</span>
+      </div>
       <div id="hud-status" hidden>FINISH</div>
+    </div>
+    <div id="start-lights" aria-live="polite">
+      <div class="lights-gantry">
+        <span class="light-bulb" data-light="1"></span>
+        <span class="light-bulb" data-light="2"></span>
+        <span class="light-bulb" data-light="3"></span>
+        <span class="light-bulb" data-light="4"></span>
+        <span class="light-bulb" data-light="5"></span>
+      </div>
+      <div id="lights-label" hidden>GO!</div>
+    </div>
+    <div id="speedometer" aria-live="off">
+      <span id="speed-value">0</span>
+      <span id="speed-unit">KM/H</span>
     </div>
     <script type="module" src="/src/main.js"></script>
   </body>

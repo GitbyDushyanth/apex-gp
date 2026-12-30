@@ -74,3 +74,100 @@ body {
   letter-spacing: 0.12em;
   text-align: center;
 }
+
+.hud-row-hint {
+  margin-top: 2px;
+  font-size: 11px;
+  opacity: 0.78;
+}
+
+.hud-hint {
+  color: #dce8f8;
+  letter-spacing: 0.08em;
+}
+
+#start-lights {
+  position: fixed;
+  top: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+  user-select: none;
+}
+
+.lights-gantry {
+  display: flex;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(18, 24, 34, 0.88);
+  border: 1px solid rgba(220, 232, 248, 0.22);
+}
+
+.light-bulb {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #2f3846;
+  border: 2px solid #121822;
+}
+
+.light-bulb.is-red {
+  background: #ff3b4d;
+  border-color: #7d131d;
+  box-shadow: 0 0 10px rgba(255, 59, 77, 0.85);
+}
+
+.light-bulb.is-green {
+  background: #2dd47a;
+  border-color: #145e36;
+  box-shadow: 0 0 10px rgba(45, 212, 122, 0.85);
+}
+
+#lights-label {
+  padding: 3px 12px;
+  border-radius: 4px;
+  background: rgba(20, 94, 54, 0.92);
+  color: #effff6;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+}
+
+#speedometer {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  min-width: 112px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: rgba(26, 34, 48, 0.82);
+  border: 1px solid rgba(220, 232, 248, 0.22);
+  color: #f4f8ff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 6px;
+  pointer-events: none;
+  user-select: none;
+}
+
+#speed-value {
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+#speed-unit {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #93a9c6;
+}

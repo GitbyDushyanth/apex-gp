@@ -194,6 +194,15 @@ export function createOpenWheelCar() {
     }
   }
 
+  function resetVisuals() {
+    for (const pivot of frontPivots) {
+      pivot.rotation.y = 0;
+    }
+    for (const wheel of wheelSpinners) {
+      wheel.spinner.rotation.x = 0;
+    }
+  }
+
   function dispose() {
     for (const geometry of geometries) {
       geometry.dispose();
@@ -203,5 +212,5 @@ export function createOpenWheelCar() {
     }
   }
 
-  return { group: root, updateVisuals, dispose };
+  return { group: root, updateVisuals, resetVisuals, dispose };
 }

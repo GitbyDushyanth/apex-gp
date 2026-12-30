@@ -6,9 +6,14 @@ import { createClosedCircuit } from './trackData.js';
 import {
   createRaceGates,
   createRaceState,
+  resetRaceState,
   updateRaceState,
+  createCountdownState,
+  stepCountdown,
+  isDrivingLocked,
   computeFrameDeltas,
   formatLapTime,
+  formatSpeedKmh,
   TOTAL_LAPS,
   MAX_PHYSICS_DT,
 } from './raceManager.js';
@@ -70,16 +75,41 @@ scene.add(keyLight.target);
 const track = createClosedCircuit();
 const raceGates = createRaceGates(track);
 const raceState = createRaceState(TOTAL_LAPS, raceGates.length);
+let countdownState = createCountdownState();
 const ground = createCircuitGround(track, 380, raceGates);
 scene.add(ground.group);
 
-// HUD element references and cached text values to avoid redundant DOM writes.
+const car = createOpenWheelCar();
+scene.add(car.group);
+
+const bounds = {
+  outerHalfExtent: ground.outerHalfExtent,
+  isOnRoad: track.isOnRoad,
+};
+
+const carState = createCarState();
+
+// HUD element references and cached values to avoid redundant DOM writes.
 const hudLapEl = document.getElementById('hud-lap');
 const hudTimeEl = document.getElementById('hud-time');
 const hudBestEl = document.getElementById('hud-best');
 const hudCpEl = document.getElementById('hud-cp');
 const hudStatusEl = document.getElementById('hud-status');
-const hudCache = { lap: '', time: '', best: '', cp: '', finished: false };
+const speedValueEl = document.getElementById('speed-value');
+const startLightsEl = document.getElementById('start-lights');
+const lightsLabelEl = document.getElementById('lights-label');
+const lightBulbEls = Array.from(document.querySelectorAll('#start-lights .light-bulb'));
+
+const hudCache = {
+  lap: '',
+  time: '',
+  best: '',
+  cp: '',
+  speed: '',
+  finished: null,
+  phase: '',
+  activeLights: -1,
+};
 
 function syncHud() {
   const lapText = `${raceState.currentLap} / ${raceState.totalLaps}`;
@@ -108,31 +138,43 @@ function syncHud() {
     hudCache.finished = raceState.finished;
     hudStatusEl.hidden = !raceState.finished;
   }
+
+  const speedMps = Math.hypot(carState.vx, carState.vz);
+  const speedText = formatSpeedKmh(speedMps);
+  if (speedText !== hudCache.speed) {
+    hudCache.speed = speedText;
+    speedValueEl.textContent = speedText;
+  }
+
+  if (
+    countdownState.phase !== hudCache.phase ||
+    countdownState.activeLights !== hudCache.activeLights
+  ) {
+    hudCache.phase = countdownState.phase;
+    hudCache.activeLights = countdownState.activeLights;
+
+    if (countdownState.phase === 'countdown') {
+      startLightsEl.hidden = false;
+      lightsLabelEl.hidden = true;
+      lightBulbEls.forEach((bulb, idx) => {
+        bulb.classList.toggle('is-red', idx < countdownState.activeLights);
+        bulb.classList.remove('is-green');
+      });
+    } else if (countdownState.phase === 'go') {
+      startLightsEl.hidden = false;
+      lightsLabelEl.hidden = false;
+      lightBulbEls.forEach((bulb) => {
+        bulb.classList.remove('is-red');
+        bulb.classList.add('is-green');
+      });
+    } else {
+      startLightsEl.hidden = true;
+      lightsLabelEl.hidden = true;
+    }
+  }
 }
 
-syncHud();
-
-const car = createOpenWheelCar();
-scene.add(car.group);
-
-const bounds = {
-  outerHalfExtent: ground.outerHalfExtent,
-  isOnRoad: track.isOnRoad,
-};
-
-// Spawn car aligned on the road centerline facing down the main straight.
-const carState = createCarState();
-carState.x = track.spawn.x;
-carState.z = track.spawn.z;
-carState.yaw = track.spawn.yaw;
-carState.surface = 'asphalt';
-car.group.position.set(carState.x, ground.roadHeight, carState.z);
-car.group.rotation.y = carState.yaw;
-
-keyLight.target.position.set(carState.x, ground.roadHeight, carState.z);
-keyLight.position.set(carState.x + sunOffset.x, sunOffset.y, carState.z + sunOffset.z);
-
-// Keyboard input state (WASD + Arrow keys).
+// Keyboard input state (WASD + Arrow keys; R restarts).
 const pressedKeys = new Set();
 const CONTROL_KEYS = new Set([
   'KeyW',
@@ -151,19 +193,12 @@ const inputState = {
   right: false,
 };
 
-function handleKeyDown(event) {
-  if (!CONTROL_KEYS.has(event.code)) return;
-  event.preventDefault();
-  pressedKeys.add(event.code);
-}
-
-function handleKeyUp(event) {
-  if (!CONTROL_KEYS.has(event.code)) return;
-  pressedKeys.delete(event.code);
-}
-
 function clearInputs() {
   pressedKeys.clear();
+  inputState.forward = false;
+  inputState.backward = false;
+  inputState.left = false;
+  inputState.right = false;
 }
 
 // Chase camera scratch vectors (reused every frame to avoid allocations/GC).
@@ -189,11 +224,72 @@ function computeCameraTargets(outPos, outLook) {
   );
 }
 
-// Snap camera cleanly behind the car on frame 0.
-computeCameraTargets(camera.position, cameraCurrentLook);
-camera.lookAt(cameraCurrentLook);
+function snapCarAndCameraToSpawn() {
+  carState.x = track.spawn.x;
+  carState.z = track.spawn.z;
+  carState.yaw = track.spawn.yaw;
+  carState.vx = 0;
+  carState.vz = 0;
+  carState.forwardSpeed = 0;
+  carState.lateralSpeed = 0;
+  carState.steerAngle = 0;
+  carState.surface = 'asphalt';
+
+  car.group.position.set(carState.x, ground.roadHeight, carState.z);
+  car.group.rotation.y = carState.yaw;
+  car.resetVisuals();
+
+  keyLight.target.position.set(carState.x, ground.roadHeight, carState.z);
+  keyLight.position.set(carState.x + sunOffset.x, sunOffset.y, carState.z + sunOffset.z);
+
+  computeCameraTargets(camera.position, cameraCurrentLook);
+  camera.lookAt(cameraCurrentLook);
+}
+
+let lastTime = performance.now();
+let tabWasHidden = document.hidden;
+
+// Cleanly restarts the car, camera, race progress, inputs, and start lights
+// (retaining the session best lap time).
+function restartSession() {
+  clearInputs();
+  resetRaceState(raceState, true);
+  countdownState = createCountdownState();
+  snapCarAndCameraToSpawn();
+  lastTime = performance.now();
+  syncHud();
+}
+
+function handleKeyDown(event) {
+  if (event.code === 'KeyR') {
+    if (!event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      restartSession();
+    }
+    return;
+  }
+  if (!CONTROL_KEYS.has(event.code)) return;
+  event.preventDefault();
+  pressedKeys.add(event.code);
+}
+
+function handleKeyUp(event) {
+  if (!CONTROL_KEYS.has(event.code)) return;
+  pressedKeys.delete(event.code);
+}
+
+// Initial spawn placement and HUD render.
+snapCarAndCameraToSpawn();
+syncHud();
 
 function updateSimulation(physicsDt, timerDt = physicsDt) {
+  const unlockedTimerDt = stepCountdown(countdownState, timerDt);
+
+  if (isDrivingLocked(countdownState)) {
+    syncHud();
+    return;
+  }
+
   inputState.forward = pressedKeys.has('KeyW') || pressedKeys.has('ArrowUp');
   inputState.backward = pressedKeys.has('KeyS') || pressedKeys.has('ArrowDown');
   inputState.left = pressedKeys.has('KeyA') || pressedKeys.has('ArrowLeft');
@@ -201,7 +297,8 @@ function updateSimulation(physicsDt, timerDt = physicsDt) {
 
   const prevX = carState.x;
   const prevZ = carState.z;
-  stepCarPhysics(carState, inputState, physicsDt, bounds);
+  const effectivePhysicsDt = Math.min(physicsDt, unlockedTimerDt);
+  stepCarPhysics(carState, inputState, effectivePhysicsDt, bounds);
 
   const isActiveInput =
     inputState.forward || inputState.backward || inputState.left || inputState.right;
@@ -212,7 +309,7 @@ function updateSimulation(physicsDt, timerDt = physicsDt) {
     prevZ,
     carState.x,
     carState.z,
-    timerDt,
+    unlockedTimerDt,
     isActiveInput,
   );
   syncHud();
@@ -220,7 +317,7 @@ function updateSimulation(physicsDt, timerDt = physicsDt) {
   const surfaceY = carState.surface === 'asphalt' ? ground.roadHeight : 0;
   car.group.position.set(carState.x, surfaceY, carState.z);
   car.group.rotation.y = carState.yaw;
-  car.updateVisuals(carState.steerAngle, carState.forwardSpeed, physicsDt);
+  car.updateVisuals(carState.steerAngle, carState.forwardSpeed, effectivePhysicsDt);
 
   // Move shadow-casting directional light with the car so shadows stay sharp everywhere.
   keyLight.target.position.set(carState.x, surfaceY, carState.z);
@@ -232,8 +329,8 @@ function updateSimulation(physicsDt, timerDt = physicsDt) {
 
   // Frame-rate-independent chase camera smoothing.
   computeCameraTargets(cameraDesiredPos, cameraLookTarget);
-  const posBlend = 1 - Math.exp(-7.5 * physicsDt);
-  const lookBlend = 1 - Math.exp(-10.5 * physicsDt);
+  const posBlend = 1 - Math.exp(-7.5 * effectivePhysicsDt);
+  const lookBlend = 1 - Math.exp(-10.5 * effectivePhysicsDt);
   camera.position.lerp(cameraDesiredPos, posBlend);
   cameraCurrentLook.lerp(cameraLookTarget, lookBlend);
   camera.lookAt(cameraCurrentLook);
@@ -257,11 +354,8 @@ function handleContextRestored() {
   renderer.setAnimationLoop(renderFrame);
 }
 
-let lastTime = performance.now();
-let tabWasHidden = document.hidden;
-
-// Hidden-tab policy: pause both simulation and lap timer while the tab is hidden,
-// and reset lastTime on return so background duration is not added to lap time.
+// Hidden-tab policy: pause countdown, simulation, and lap timer while the tab is hidden,
+// and reset lastTime on return so background duration is not added to elapsed time.
 function handleVisibilityChange() {
   if (document.hidden) {
     clearInputs();

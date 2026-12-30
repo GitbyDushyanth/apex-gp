@@ -8,6 +8,12 @@ export const TOTAL_LAPS = 3;
 export const CHECKPOINT_COUNT = 3; // Gates 1, 2, 3 in addition to Start/Finish (Gate 0).
 export const MAX_PHYSICS_DT = 0.05;
 
+export const COUNTDOWN_LIGHTS = 5;
+export const COUNTDOWN_STEP_SECONDS = 0.55;
+export const COUNTDOWN_GO_HOLD_SECONDS = 0.85;
+export const COUNTDOWN_GO_TIME = COUNTDOWN_LIGHTS * COUNTDOWN_STEP_SECONDS; // 2.75 s
+export const COUNTDOWN_DONE_TIME = COUNTDOWN_GO_TIME + COUNTDOWN_GO_HOLD_SECONDS; // 3.60 s
+
 /**
  * Splits a raw frame delta into a capped simulation step (physicsDt) and an uncapped
  * foreground elapsed timer step (timerDt). Hidden-tab frames pause both deltas cleanly.
@@ -20,6 +26,93 @@ export function computeFrameDeltas(rawDt, isTabHidden = false, maxPhysicsDt = MA
     physicsDt: Math.min(maxPhysicsDt, rawDt),
     timerDt: rawDt,
   };
+}
+
+/**
+ * Creates a fresh start-lights countdown state.
+ * Drives 5 sequential red lights before switching to green GO and unlocking control.
+ */
+export function createCountdownState(
+  lightCount = COUNTDOWN_LIGHTS,
+  stepSeconds = COUNTDOWN_STEP_SECONDS,
+  goHoldSeconds = COUNTDOWN_GO_HOLD_SECONDS,
+) {
+  const goTime = lightCount * stepSeconds;
+  return {
+    lightCount,
+    stepSeconds,
+    goHoldSeconds,
+    goTime,
+    doneTime: goTime + goHoldSeconds,
+    elapsed: 0,
+    phase: 'countdown', // 'countdown' | 'go' | 'done'
+    activeLights: lightCount > 0 ? 1 : 0,
+  };
+}
+
+export function isDrivingLocked(countdown) {
+  return countdown.phase === 'countdown';
+}
+
+/**
+ * Advances the start-lights countdown by timerDt seconds (paused when timerDt <= 0).
+ * Returns the portion of timerDt that elapsed AFTER lights out (GO) so lap timing
+ * unlocks cleanly without starting early or dropping milliseconds on the GO frame.
+ */
+export function stepCountdown(countdown, timerDt) {
+  if (!Number.isFinite(timerDt) || timerDt <= 0) {
+    return 0;
+  }
+
+  const prevElapsed = countdown.elapsed;
+  countdown.elapsed = prevElapsed + timerDt;
+
+  if (countdown.elapsed < countdown.goTime) {
+    countdown.phase = 'countdown';
+    countdown.activeLights = Math.min(
+      countdown.lightCount,
+      Math.floor(countdown.elapsed / countdown.stepSeconds) + 1,
+    );
+    return 0;
+  }
+
+  countdown.activeLights = 0;
+  if (countdown.elapsed < countdown.doneTime) {
+    countdown.phase = 'go';
+  } else {
+    countdown.phase = 'done';
+  }
+
+  if (prevElapsed < countdown.goTime) {
+    return countdown.elapsed - countdown.goTime;
+  }
+  return timerDt;
+}
+
+/**
+ * Resets race progress/timing for a fresh run while optionally keeping session bestLapTime.
+ */
+export function resetRaceState(state, preserveBestLap = true) {
+  const bestLapTime = preserveBestLap ? state.bestLapTime : null;
+  state.currentLap = 1;
+  state.completedLaps = 0;
+  state.checkpointsPassed = 0;
+  state.nextGateIndex = state.gateCount > 1 ? 1 : 0;
+  state.timerRunning = false;
+  state.currentLapTime = 0;
+  state.lastLapTime = null;
+  state.bestLapTime = bestLapTime;
+  state.finished = false;
+  return state;
+}
+
+/**
+ * Formats physical car speed (m/s) as rounded integer km/h string (never "-0").
+ */
+export function formatSpeedKmh(speedMps) {
+  if (!Number.isFinite(speedMps)) return '0';
+  const kmh = Math.round(Math.abs(speedMps) * 3.6);
+  return String(kmh === 0 ? 0 : kmh);
 }
 
 /**
