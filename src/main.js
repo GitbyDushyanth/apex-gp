@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { createOpenWheelCar } from './car.js';
-import { createTestGround } from './ground.js';
+import { createCircuitGround } from './ground.js';
 import { createCarState, stepCarPhysics } from './physics.js';
+import { createClosedCircuit } from './trackData.js';
 import './style.css';
 
 const canvas = document.getElementById('game-canvas');
@@ -19,10 +20,10 @@ const { width: initialWidth, height: initialHeight } = getViewportSize();
 const skyColor = 0x8fb4d4;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(skyColor);
-scene.fog = new THREE.Fog(skyColor, 65, 195);
+scene.fog = new THREE.Fog(skyColor, 85, 255);
 
 // Perspective camera with a conservative far plane for depth precision on Intel UHD 620.
-const camera = new THREE.PerspectiveCamera(60, initialWidth / initialHeight, 0.1, 210);
+const camera = new THREE.PerspectiveCamera(60, initialWidth / initialHeight, 0.1, 320);
 
 // WebGL renderer locked to pixel ratio 1 with real-time shadows enabled.
 const renderer = new THREE.WebGLRenderer({
@@ -56,8 +57,9 @@ keyLight.shadow.bias = -0.0005;
 scene.add(keyLight);
 scene.add(keyLight.target);
 
-// Paved test pad surrounded by grass, plus reusable low-poly open-wheel car.
-const ground = createTestGround(240, 88);
+// Single-source-of-truth closed circuit shared between rendering and physics.
+const track = createClosedCircuit();
+const ground = createCircuitGround(track, 380);
 scene.add(ground.group);
 
 const car = createOpenWheelCar();
@@ -65,11 +67,20 @@ scene.add(car.group);
 
 const bounds = {
   outerHalfExtent: ground.outerHalfExtent,
-  padHalf: ground.padHalf,
+  isOnRoad: track.isOnRoad,
 };
 
+// Spawn car aligned on the road centerline facing down the main straight.
 const carState = createCarState();
-car.group.position.set(carState.x, ground.padHeight, carState.z);
+carState.x = track.spawn.x;
+carState.z = track.spawn.z;
+carState.yaw = track.spawn.yaw;
+carState.surface = 'asphalt';
+car.group.position.set(carState.x, ground.roadHeight, carState.z);
+car.group.rotation.y = carState.yaw;
+
+keyLight.target.position.set(carState.x, ground.roadHeight, carState.z);
+keyLight.position.set(carState.x + sunOffset.x, sunOffset.y, carState.z + sunOffset.z);
 
 // Keyboard input state (WASD + Arrow keys).
 const pressedKeys = new Set();
@@ -140,7 +151,7 @@ function updateSimulation(dt) {
 
   stepCarPhysics(carState, inputState, dt, bounds);
 
-  const surfaceY = carState.surface === 'asphalt' ? ground.padHeight : 0;
+  const surfaceY = carState.surface === 'asphalt' ? ground.roadHeight : 0;
   car.group.position.set(carState.x, surfaceY, carState.z);
   car.group.rotation.y = carState.yaw;
   car.updateVisuals(carState.steerAngle, carState.forwardSpeed, dt);

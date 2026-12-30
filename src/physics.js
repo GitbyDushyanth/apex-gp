@@ -48,8 +48,19 @@ export function createCarState() {
   };
 }
 
-export function getSurfaceAt(x, z, padHalf) {
-  return Math.abs(x) <= padHalf && Math.abs(z) <= padHalf ? 'asphalt' : 'grass';
+export function getSurfaceAt(x, z, padHalfOrBounds) {
+  if (typeof padHalfOrBounds === 'function') {
+    return padHalfOrBounds(x, z) ? 'asphalt' : 'grass';
+  }
+  if (padHalfOrBounds && typeof padHalfOrBounds === 'object') {
+    if (typeof padHalfOrBounds.isOnRoad === 'function') {
+      return padHalfOrBounds.isOnRoad(x, z) ? 'asphalt' : 'grass';
+    }
+    return Math.abs(x) <= padHalfOrBounds.padHalf && Math.abs(z) <= padHalfOrBounds.padHalf
+      ? 'asphalt'
+      : 'grass';
+  }
+  return Math.abs(x) <= padHalfOrBounds && Math.abs(z) <= padHalfOrBounds ? 'asphalt' : 'grass';
 }
 
 function applyCoastDrag(speed, drag, rollingDecel, dt) {
@@ -82,7 +93,7 @@ export function stepCarPhysics(state, input, dt, bounds, config = HANDLING_CONFI
 
 function stepSingleSubstep(state, input, dt, bounds, config) {
 
-  const surface = getSurfaceAt(state.x, state.z, bounds.padHalf);
+  const surface = getSurfaceAt(state.x, state.z, bounds);
   state.surface = surface;
   const surfaceParams = surface === 'grass' ? config.grass : config.asphalt;
 
@@ -196,7 +207,7 @@ function stepSingleSubstep(state, input, dt, bounds, config) {
   // Refresh stored local speeds and surface after movement/clamp.
   state.forwardSpeed = state.vx * fwdX + state.vz * fwdZ;
   state.lateralSpeed = state.vx * rightX + state.vz * rightZ;
-  state.surface = getSurfaceAt(state.x, state.z, bounds.padHalf);
+  state.surface = getSurfaceAt(state.x, state.z, bounds);
 
   return state;
 }

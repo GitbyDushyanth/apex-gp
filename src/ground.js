@@ -1,132 +1,311 @@
 import * as THREE from 'three';
+import { buildCurbSegments } from './trackData.js';
 
 /**
- * Creates a flat driving area with a paved asphalt test pad surrounded by grass
- * and a single InstancedMesh of low-poly reference cones (zero textures).
+ * Builds a closed flat ribbon BufferGeometry from sampled track centerline data.
+ * Reused for the asphalt road surface and both white road-edge strips.
  */
-export function createTestGround(outerSize = 240, padSize = 88) {
+function buildRibbonGeometry(track, leftOffset, rightOffset, y) {
+  const { points, normals, sampleCount } = track;
+  const positions = new Float32Array(sampleCount * 2 * 3);
+  const vertNormals = new Float32Array(sampleCount * 2 * 3);
+  const indices = new Uint32Array(sampleCount * 6);
+
+  for (let i = 0; i < sampleCount; i++) {
+    const [px, pz] = points[i];
+    const [nx, nz] = normals[i];
+
+    const vBase = i * 6;
+    // Left vertex
+    positions[vBase] = px + nx * leftOffset;
+    positions[vBase + 1] = y;
+    positions[vBase + 2] = pz + nz * leftOffset;
+    // Right vertex
+    positions[vBase + 3] = px + nx * rightOffset;
+    positions[vBase + 4] = y;
+    positions[vBase + 5] = pz + nz * rightOffset;
+
+    vertNormals[vBase] = 0;
+    vertNormals[vBase + 1] = 1;
+    vertNormals[vBase + 2] = 0;
+    vertNormals[vBase + 3] = 0;
+    vertNormals[vBase + 4] = 1;
+    vertNormals[vBase + 5] = 0;
+
+    const i0 = i * 2;
+    const i1 = i0 + 1;
+    const next = (i + 1) % sampleCount;
+    const i2 = next * 2;
+    const i3 = i2 + 1;
+
+    const idxBase = i * 6;
+    // CCW winding when viewed from +Y so face normals point up.
+    indices[idxBase] = i0;
+    indices[idxBase + 1] = i1;
+    indices[idxBase + 2] = i3;
+    indices[idxBase + 3] = i0;
+    indices[idxBase + 4] = i3;
+    indices[idxBase + 5] = i2;
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(vertNormals, 3));
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
+/**
+ * Builds one merged non-overlapping curb BufferGeometry from radial trapezoid segments.
+ * Uses flat per-face vertices + vertex colors so alternating stripes render in a single
+ * draw call with zero coplanar overlap or z-fighting on tight corners.
+ */
+function buildCurbGeometry(segments, innerY = 0.03, outerY = 0.072) {
+  const positions = [];
+  const colors = [];
+
+  const red = [0xe9 / 255, 0x45 / 255, 0x60 / 255];
+  const white = [0xdc / 255, 0xe8 / 255, 0xf8 / 255];
+
+  function pushTri(a, b, c, color) {
+    positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    colors.push(color[0], color[1], color[2], color[0], color[1], color[2], color[0], color[1], color[2]);
+  }
+
+  function pushQuad(a, b, c, d, color) {
+    pushTri(a, b, c, color);
+    pushTri(a, c, d, color);
+  }
+
+  for (const seg of segments) {
+    const color = seg.alt ? red : white;
+    const rightSide = seg.side > 0;
+
+    // Order left-to-right across the normal so (L0, R0, R1, L1) always winds CCW upward.
+    const l0xz = rightSide ? seg.inner0 : seg.outer0;
+    const r0xz = rightSide ? seg.outer0 : seg.inner0;
+    const l1xz = rightSide ? seg.inner1 : seg.outer1;
+    const r1xz = rightSide ? seg.outer1 : seg.inner1;
+
+    const l0y = rightSide ? innerY : outerY;
+    const r0y = rightSide ? outerY : innerY;
+
+    const l0Top = [l0xz[0], l0y, l0xz[1]];
+    const r0Top = [r0xz[0], r0y, r0xz[1]];
+    const l1Top = [l1xz[0], l0y, l1xz[1]];
+    const r1Top = [r1xz[0], r0y, r1xz[1]];
+
+    const l0Bot = [l0xz[0], 0, l0xz[1]];
+    const r0Bot = [r0xz[0], 0, r0xz[1]];
+    const l1Bot = [l1xz[0], 0, l1xz[1]];
+    const r1Bot = [r1xz[0], 0, r1xz[1]];
+
+    // Top sloped face (facing +Y).
+    pushQuad(l0Top, r0Top, r1Top, l1Top, color);
+    // Left vertical skirt (facing -normal).
+    pushQuad(l0Bot, l0Top, l1Top, l1Bot, color);
+    // Right vertical skirt (facing +normal).
+    pushQuad(r0Bot, r1Bot, r1Top, r0Top, color);
+
+    if (seg.hasStartCap) {
+      pushQuad(l0Bot, r0Bot, r0Top, l0Top, color);
+    }
+    if (seg.hasEndCap) {
+      pushQuad(l1Bot, l1Top, r1Top, r1Bot, color);
+    }
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.computeVertexNormals();
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
+/**
+ * Creates the closed circuit visuals and surrounding grass field directly from trackData
+ * so the visible road and asphalt/grass physics agree 1:1 all around the loop.
+ */
+export function createCircuitGround(track, outerSize = 380) {
   const root = new THREE.Group();
-  root.name = 'test-ground';
+  root.name = 'circuit-ground';
 
-  const padHeight = 0.008;
-  const padHalf = padSize / 2;
+  const geometries = [];
+  const materials = [];
+  const roadHeight = 0.015;
+  const hw = track.roadHalfWidth;
 
-  // Outer grass field surrounding the paved test pad.
+  // Outer grass terrain covering the full driving area.
   const grassGeo = new THREE.PlaneGeometry(outerSize, outerSize);
   const grassMat = new THREE.MeshStandardMaterial({
     color: 0x4d7a42,
     roughness: 0.98,
     metalness: 0.0,
   });
+  geometries.push(grassGeo);
+  materials.push(grassMat);
+
   const grassMesh = new THREE.Mesh(grassGeo, grassMat);
   grassMesh.rotation.x = -Math.PI / 2;
   grassMesh.receiveShadow = true;
   grassMesh.castShadow = false;
   root.add(grassMesh);
 
-  // Paved asphalt test pad slightly raised above grass to avoid z-fighting.
-  const padGeo = new THREE.PlaneGeometry(padSize, padSize);
-  const padMat = new THREE.MeshStandardMaterial({
+  // Main asphalt road ribbon built from the exact centerline + roadHalfWidth used by physics.
+  const roadGeo = buildRibbonGeometry(track, -hw, hw, roadHeight);
+  const roadMat = new THREE.MeshStandardMaterial({
     color: 0x353f4d,
     roughness: 0.95,
     metalness: 0.0,
   });
-  const padMesh = new THREE.Mesh(padGeo, padMat);
-  padMesh.rotation.x = -Math.PI / 2;
-  padMesh.position.y = padHeight;
-  padMesh.receiveShadow = true;
-  padMesh.castShadow = false;
-  root.add(padMesh);
+  geometries.push(roadGeo);
+  materials.push(roadMat);
 
-  // Crisp pad boundary strips reusing one unit BoxGeometry.
-  const borderGeo = new THREE.BoxGeometry(1, 1, 1);
-  const borderMat = new THREE.MeshStandardMaterial({
+  const roadMesh = new THREE.Mesh(roadGeo, roadMat);
+  roadMesh.receiveShadow = true;
+  roadMesh.castShadow = false;
+  root.add(roadMesh);
+
+  // Crisp edge lines inside the asphalt boundary (same ribbon builder, shared material).
+  const edgeWidth = 0.3;
+  const edgeY = roadHeight + 0.008;
+  const leftEdgeGeo = buildRibbonGeometry(track, -hw, -hw + edgeWidth, edgeY);
+  const rightEdgeGeo = buildRibbonGeometry(track, hw - edgeWidth, hw, edgeY);
+  const edgeMat = new THREE.MeshStandardMaterial({
     color: 0xdce8f8,
     roughness: 0.85,
     metalness: 0.0,
   });
-  const borderWidth = 0.35;
-  const borderThickness = 0.012;
-  const borderSpecs = [
-    { pos: [0, padHeight + 0.004, -padHalf], scale: [padSize + borderWidth, borderThickness, borderWidth] },
-    { pos: [0, padHeight + 0.004, padHalf], scale: [padSize + borderWidth, borderThickness, borderWidth] },
-    { pos: [-padHalf, padHeight + 0.004, 0], scale: [borderWidth, borderThickness, padSize - borderWidth] },
-    { pos: [padHalf, padHeight + 0.004, 0], scale: [borderWidth, borderThickness, padSize - borderWidth] },
-  ];
-  for (const spec of borderSpecs) {
-    const strip = new THREE.Mesh(borderGeo, borderMat);
-    strip.position.set(spec.pos[0], spec.pos[1], spec.pos[2]);
-    strip.scale.set(spec.scale[0], spec.scale[1], spec.scale[2]);
-    strip.receiveShadow = true;
-    strip.castShadow = false;
-    root.add(strip);
-  }
+  geometries.push(leftEdgeGeo, rightEdgeGeo);
+  materials.push(edgeMat);
 
-  // Subtle spatial grid covering the paved test pad.
-  const grid = new THREE.GridHelper(padSize, 22, 0x5c708a, 0x435061);
-  grid.position.y = padHeight + 0.008;
-  root.add(grid);
+  const leftEdge = new THREE.Mesh(leftEdgeGeo, edgeMat);
+  leftEdge.receiveShadow = true;
+  root.add(leftEdge);
 
-  // Single InstancedMesh reusing one low-poly cone geometry across pad and grass markers.
-  const markerPositions = [];
-  const laneRadius = 22;
-  const ringCount = 12;
-  for (let i = 0; i < ringCount; i++) {
-    const angle = (i / ringCount) * Math.PI * 2;
-    markerPositions.push([Math.cos(angle) * laneRadius, Math.sin(angle) * laneRadius, padHeight]);
-  }
-  // Lane markers near the pad edges and onto the surrounding grass.
-  for (const z of [-54, -32, 32, 54]) {
-    const y = Math.abs(z) <= padHalf ? padHeight : 0;
-    markerPositions.push([-8, z, y]);
-    markerPositions.push([8, z, y]);
-  }
-  for (const x of [-54, 54]) {
-    markerPositions.push([x, -8, 0]);
-    markerPositions.push([x, 8, 0]);
-  }
+  const rightEdge = new THREE.Mesh(rightEdgeGeo, edgeMat);
+  rightEdge.receiveShadow = true;
+  root.add(rightEdge);
 
-  const coneGeo = new THREE.ConeGeometry(0.45, 1.1, 6);
-  const coneMat = new THREE.MeshStandardMaterial({
-    color: 0xf08c2b,
-    roughness: 0.72,
-    metalness: 0.05,
-  });
-  const cones = new THREE.InstancedMesh(coneGeo, coneMat, markerPositions.length);
-  cones.castShadow = true;
-  cones.receiveShadow = true;
-
+  // Non-overlapping merged apex curb ribbon along corner insides (single draw call).
   const dummy = new THREE.Object3D();
-  markerPositions.forEach(([x, z, baseY], index) => {
-    dummy.position.set(x, baseY + 0.55, z);
-    dummy.updateMatrix();
-    cones.setMatrixAt(index, dummy.matrix);
+  const curbSegments = buildCurbSegments(track);
+  if (curbSegments.length > 0) {
+    const curbGeo = buildCurbGeometry(curbSegments);
+    const curbMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.78,
+      metalness: 0.0,
+    });
+    geometries.push(curbGeo);
+    materials.push(curbMat);
+
+    const curbs = new THREE.Mesh(curbGeo, curbMat);
+    curbs.receiveShadow = true;
+    curbs.castShadow = true;
+    root.add(curbs);
+  }
+
+  // Visual start/finish checker strip at the spawn line (no lap/timer logic).
+  const cols = 10;
+  const rows = 2;
+  const tileWidth = (hw * 2 - edgeWidth * 2) / cols;
+  const tileDepth = 1.05;
+  const tileGeo = new THREE.BoxGeometry(tileWidth, 0.01, tileDepth);
+  const tileMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.85,
+    metalness: 0.0,
   });
-  cones.instanceMatrix.needsUpdate = true;
-  root.add(cones);
+  geometries.push(tileGeo);
+  materials.push(tileMat);
+
+  const startStrip = new THREE.InstancedMesh(tileGeo, tileMat, cols * rows);
+  startStrip.receiveShadow = true;
+  startStrip.castShadow = false;
+
+  const { x: sx, z: sz, yaw: syaw, tangent: st } = track.spawn;
+  const [snx, snz] = track.normals[track.spawn.index];
+  const darkTile = new THREE.Color(0x1f2630);
+  const lightTile = new THREE.Color(0xdce8f8);
+  let tileIndex = 0;
+  for (let r = 0; r < rows; r++) {
+    const alongOffset = (r - 0.5) * tileDepth;
+    for (let c = 0; c < cols; c++) {
+      const lateralOffset = -(hw - edgeWidth) + (c + 0.5) * tileWidth;
+      dummy.position.set(
+        sx + st[0] * alongOffset + snx * lateralOffset,
+        roadHeight + 0.009,
+        sz + st[1] * alongOffset + snz * lateralOffset,
+      );
+      dummy.rotation.set(0, syaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      startStrip.setMatrixAt(tileIndex, dummy.matrix);
+      startStrip.setColorAt(tileIndex, (r + c) % 2 === 0 ? lightTile : darkTile);
+      tileIndex++;
+    }
+  }
+  startStrip.instanceMatrix.needsUpdate = true;
+  if (startStrip.instanceColor) startStrip.instanceColor.needsUpdate = true;
+  root.add(startStrip);
+
+  // Instanced roadside marker cones on corner outsides and main straight edges.
+  const conePositions = [];
+  for (let i = 0; i < track.sampleCount; i += 6) {
+    const k = track.curvatures[i];
+    if (Math.abs(k) > 0.022) {
+      const outside = k < 0 ? -1 : 1;
+      const [px, pz] = track.points[i];
+      const [nx, nz] = track.normals[i];
+      conePositions.push([px + nx * outside * (hw + 2.4), pz + nz * outside * (hw + 2.4)]);
+    }
+  }
+  // Framing cones beside the start straight so shadows and parallax show immediately at spawn.
+  for (const offsetAlong of [-18, 0, 22, 44]) {
+    const idx = (track.spawn.index + Math.round(offsetAlong / track.segLength) + track.sampleCount) % track.sampleCount;
+    const [px, pz] = track.points[idx];
+    const [nx, nz] = track.normals[idx];
+    conePositions.push([px - nx * (hw + 2.2), pz - nz * (hw + 2.2)]);
+    conePositions.push([px + nx * (hw + 2.2), pz + nz * (hw + 2.2)]);
+  }
+
+  if (conePositions.length > 0) {
+    const coneGeo = new THREE.ConeGeometry(0.45, 1.15, 6);
+    const coneMat = new THREE.MeshStandardMaterial({
+      color: 0xf08c2b,
+      roughness: 0.72,
+      metalness: 0.05,
+    });
+    geometries.push(coneGeo);
+    materials.push(coneMat);
+
+    const cones = new THREE.InstancedMesh(coneGeo, coneMat, conePositions.length);
+    cones.castShadow = true;
+    cones.receiveShadow = true;
+    conePositions.forEach(([x, z], idx) => {
+      dummy.position.set(x, 0.575, z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      cones.setMatrixAt(idx, dummy.matrix);
+    });
+    cones.instanceMatrix.needsUpdate = true;
+    root.add(cones);
+  }
 
   function dispose() {
-    grassGeo.dispose();
-    grassMat.dispose();
-    padGeo.dispose();
-    padMat.dispose();
-    borderGeo.dispose();
-    borderMat.dispose();
-    coneGeo.dispose();
-    coneMat.dispose();
-    grid.geometry.dispose();
-    if (Array.isArray(grid.material)) {
-      for (const mat of grid.material) mat.dispose();
-    } else {
-      grid.material.dispose();
-    }
+    for (const geo of geometries) geo.dispose();
+    for (const mat of materials) mat.dispose();
   }
 
   return {
     group: root,
-    outerHalfExtent: outerSize / 2 - 6,
-    padHalf,
-    padHeight,
+    outerHalfExtent: outerSize / 2 - 20,
+    roadHeight,
     dispose,
   };
 }
