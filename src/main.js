@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { createOpenWheelCar } from './car.js';
 import { createTestGround } from './ground.js';
+import { createCarState, stepCarPhysics } from './physics.js';
 import './style.css';
 
 const canvas = document.getElementById('game-canvas');
@@ -55,32 +56,20 @@ keyLight.shadow.bias = -0.0005;
 scene.add(keyLight);
 scene.add(keyLight.target);
 
-// Feature 2 assets: simple test ground and reusable low-poly open-wheel car.
-const ground = createTestGround(240);
+// Paved test pad surrounded by grass, plus reusable low-poly open-wheel car.
+const ground = createTestGround(240, 88);
 scene.add(ground.group);
 
 const car = createOpenWheelCar();
 scene.add(car.group);
 
-// Driving state and tuning constants.
-const carState = {
-  x: 0,
-  z: 0,
-  yaw: 0,
-  speed: 0,
-  steerAngle: 0,
+const bounds = {
+  outerHalfExtent: ground.outerHalfExtent,
+  padHalf: ground.padHalf,
 };
 
-const CAR_CONFIG = {
-  maxForwardSpeed: 36,
-  maxReverseSpeed: 12,
-  accel: 18,
-  brakeDecel: 30,
-  drag: 6.5,
-  maxSteerAngle: 0.46,
-  steerResponse: 9,
-  maxTurnRate: 2.3,
-};
+const carState = createCarState();
+car.group.position.set(carState.x, ground.padHeight, carState.z);
 
 // Keyboard input state (WASD + Arrow keys).
 const pressedKeys = new Set();
@@ -94,6 +83,12 @@ const CONTROL_KEYS = new Set([
   'ArrowLeft',
   'ArrowRight',
 ]);
+const inputState = {
+  forward: false,
+  backward: false,
+  left: false,
+  right: false,
+};
 
 function handleKeyDown(event) {
   if (!CONTROL_KEYS.has(event.code)) return;
@@ -138,63 +133,20 @@ computeCameraTargets(camera.position, cameraCurrentLook);
 camera.lookAt(cameraCurrentLook);
 
 function updateSimulation(dt) {
-  const forward = pressedKeys.has('KeyW') || pressedKeys.has('ArrowUp');
-  const backward = pressedKeys.has('KeyS') || pressedKeys.has('ArrowDown');
-  const left = pressedKeys.has('KeyA') || pressedKeys.has('ArrowLeft');
-  const right = pressedKeys.has('KeyD') || pressedKeys.has('ArrowRight');
+  inputState.forward = pressedKeys.has('KeyW') || pressedKeys.has('ArrowUp');
+  inputState.backward = pressedKeys.has('KeyS') || pressedKeys.has('ArrowDown');
+  inputState.left = pressedKeys.has('KeyA') || pressedKeys.has('ArrowLeft');
+  inputState.right = pressedKeys.has('KeyD') || pressedKeys.has('ArrowRight');
 
-  const throttleInput = (forward ? 1 : 0) - (backward ? 1 : 0);
-  const steerInput = (left ? 1 : 0) - (right ? 1 : 0);
+  stepCarPhysics(carState, inputState, dt, bounds);
 
-  if (throttleInput > 0) {
-    const rate = carState.speed < 0 ? CAR_CONFIG.brakeDecel : CAR_CONFIG.accel;
-    carState.speed = Math.min(CAR_CONFIG.maxForwardSpeed, carState.speed + rate * dt);
-  } else if (throttleInput < 0) {
-    const rate = carState.speed > 0 ? CAR_CONFIG.brakeDecel : CAR_CONFIG.accel * 0.7;
-    carState.speed = Math.max(-CAR_CONFIG.maxReverseSpeed, carState.speed - rate * dt);
-  } else {
-    const dragStep = CAR_CONFIG.drag * dt;
-    if (Math.abs(carState.speed) <= dragStep) {
-      carState.speed = 0;
-    } else {
-      carState.speed -= Math.sign(carState.speed) * dragStep;
-    }
-  }
-
-  // Smooth front-wheel steering angle.
-  const targetSteer = steerInput * CAR_CONFIG.maxSteerAngle;
-  const steerBlend = 1 - Math.exp(-CAR_CONFIG.steerResponse * dt);
-  carState.steerAngle += (targetSteer - carState.steerAngle) * steerBlend;
-
-  // Turn rate scales smoothly with speed and reverses naturally while backing up.
-  const speedRatio = Math.min(1, Math.abs(carState.speed) / 8);
-  const directionSign = carState.speed >= 0 ? 1 : -1;
-  const steerFactor = carState.steerAngle / CAR_CONFIG.maxSteerAngle;
-  if (Math.abs(carState.speed) > 0.05) {
-    carState.yaw += steerFactor * CAR_CONFIG.maxTurnRate * speedRatio * directionSign * dt;
-  }
-
-  // Local forward axis is -Z.
-  carState.x -= Math.sin(carState.yaw) * carState.speed * dt;
-  carState.z -= Math.cos(carState.yaw) * carState.speed * dt;
-
-  // Clamp car safely inside the test ground pad.
-  const limit = ground.halfExtent;
-  if (carState.x > limit || carState.x < -limit) {
-    carState.x = Math.max(-limit, Math.min(limit, carState.x));
-    carState.speed *= 0.2;
-  }
-  if (carState.z > limit || carState.z < -limit) {
-    carState.z = Math.max(-limit, Math.min(limit, carState.z));
-    carState.speed *= 0.2;
-  }
-
-  car.group.position.set(carState.x, 0, carState.z);
+  const surfaceY = carState.surface === 'asphalt' ? ground.padHeight : 0;
+  car.group.position.set(carState.x, surfaceY, carState.z);
   car.group.rotation.y = carState.yaw;
-  car.updateVisuals(carState.steerAngle, carState.speed, dt);
+  car.updateVisuals(carState.steerAngle, carState.forwardSpeed, dt);
 
   // Move shadow-casting directional light with the car so shadows stay sharp everywhere.
-  keyLight.target.position.set(carState.x, 0, carState.z);
+  keyLight.target.position.set(carState.x, surfaceY, carState.z);
   keyLight.position.set(
     carState.x + sunOffset.x,
     sunOffset.y,
